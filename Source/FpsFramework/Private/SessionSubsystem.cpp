@@ -67,7 +67,7 @@ bool USessionSubsystem::CreateSession(FString RoomName, int32 PublicConnections)
     Settings.bAllowJoinInProgress = true;  // 途中参加OK
     Settings.bUsesPresence = false;
     Settings.bUseLobbiesIfAvailable = false;
-    Settings.NumPublicConnections = FMath::Max(1, PublicConnections); // 参加枠（ホスト除く枠数でOK）
+    Settings.NumPublicConnections = FMath::Max(1, PublicConnections); // 参加枠（ホスト含める数）
     Settings.bAllowJoinViaPresence = false;
 //    Settings.bAllowJoinViaPresence = true;
     Settings.bAllowJoinViaPresenceFriendsOnly = false;
@@ -137,6 +137,8 @@ void USessionSubsystem::OnStartComplete(FName, bool bOk)
 
 void USessionSubsystem::FindSessions(int32 MaxResults)
 {
+    if(OnFindHandle.IsValid() || OnJoinHandle.IsValid()) return; // 検索中とジョイン中を弾く
+
     if (!EnsureOnline()) return;
 
     // 検索条件を作る
@@ -145,6 +147,8 @@ void USessionSubsystem::FindSessions(int32 MaxResults)
     LastSearch->MaxSearchResults = FMath::Clamp(MaxResults, 1, 2000);
     LastSearch->QuerySettings.Set(SEARCH_LOBBIES, false, EOnlineComparisonOp::Equals);
     LastSearch->QuerySettings.Set(FName("KEYWORD"), FString("GP3FPS_CLASS"), EOnlineComparisonOp::Equals);
+    LastSearch->QuerySettings.Set(FName(TEXT("minslotsavailable"))
+        , int32{ 1 }, EOnlineComparisonOp::GreaterThanEquals); // 空き枠が 1以上
 
     ClearDelegates();
     OnFindHandle = Session->AddOnFindSessionsCompleteDelegate_Handle(
@@ -170,24 +174,31 @@ void USessionSubsystem::OnFindComplete(bool bOk)
     ClearFindDelegate();
     LastRows.Reset();
 
+    // 接続枠がない結果を削除
+    LastSearch->SearchResults.RemoveAll(
+        [](const FOnlineSessionSearchResult& Result)
+        {
+            return Result.Session.NumOpenPrivateConnections <= 0;
+        });
+
     if (bOk && LastSearch.IsValid())
     {
         int32 Index = 0;
-        for (const auto& R : LastSearch->SearchResults)
+        for (const auto& result : LastSearch->SearchResults)
         {
             FFoundSessionRow Row;
-            Row.DisplayName = R.Session.OwningUserName; // 表示名（UIの部屋名に使う）
-            R.Session.SessionSettings.Get( FName(TEXT("SERVER_NAME_KEY")), Row.DisplayName);
-            Row.PingMs = R.PingInMs;
-            Row.OpenConnections = R.Session.NumOpenPublicConnections;
-            Row.MaxConnections = R.Session.SessionSettings.NumPublicConnections;
+            Row.DisplayName = result.Session.OwningUserName; // 表示名（UIの部屋名に使う）
+            result.Session.SessionSettings.Get( FName(TEXT("SERVER_NAME_KEY")), Row.DisplayName);
+            Row.PingMs = result.PingInMs;
+            Row.OpenConnections = result.Session.NumOpenPrivateConnections;
+            Row.MaxConnections = result.Session.SessionSettings.NumPublicConnections;
             Row.SearchIndex = Index;
             LastRows.Add(Row);
 
             UKismetSystemLibrary::PrintString(this, "OnFindComplete: Success!! :" + Row.DisplayName,
                 true, true, FColor::Yellow, 4.f, TEXT("None"));
             FString room = TEXT("Unknown");
-            R.Session.SessionSettings.Get(FName("SERVER_NAME_KEY"), room);
+            result.Session.SessionSettings.Get(FName("SERVER_NAME_KEY"), room);
 
             Index++;
         }
